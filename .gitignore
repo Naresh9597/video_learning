@@ -1,0 +1,13 @@
+node_modules/
+.env
+storage
+
+# macOS
+.DS_Store
+
+# Local binaries
+bin/ffmpeg
+bin/ffprobe
+
+# Temporary files
+tmp/

@@ -1,0 +1,11 @@
+-- migrate:up
+
+ALTER TABLE users
+ADD COLUMN updated_at TIMESTAMP
+DEFAULT CURRENT_TIMESTAMP
+ON UPDATE CURRENT_TIMESTAMP;
+
+-- migrate:down
+
+ALTER TABLE users
+DROP COLUMN updated_at;
