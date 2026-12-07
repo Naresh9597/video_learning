@@ -7,6 +7,7 @@ const  videoController  = require("../controllers/videos.controller.js");
 const router = express.Router();
 
 router.post("/",authenticate,authorize("INSTRUCTOR"),courseController.createCourse);
+router.get("/",authenticate,authorize("INSTRUCTOR","STUDENT"),courseController.listPublishedCourses);
 router.get("/:courseId",authenticate,courseController.getCourseById);
 router.patch("/:courseId",authenticate,authorize("INSTRUCTOR"),authorizeCourseOwner,courseController.updateCourse);
 router.delete("/:courseId",authenticate,authorize("INSTRUCTOR"),authorizeCourseOwner,courseController.deleteCourse);

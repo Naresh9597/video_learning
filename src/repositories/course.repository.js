@@ -25,6 +25,75 @@ async function createCourse({
   };
 }
 
+async function listPublishedCourses({
+  limit,
+  offset,
+  minPrice,
+  maxPrice,
+  sortBy,
+  order,
+}) {
+  const allowedSortColumns = {
+    price: "price",
+    created_at: "created_at",
+  };
+
+  const sortColumn = allowedSortColumns[sortBy];
+  const sortOrder = order === "asc" ? "ASC" : "DESC";
+
+  let query = `
+    SELECT id, instructor_id, title, description, price, status, created_at
+    FROM courses
+    WHERE status = 'PUBLISHED'
+      AND deleted_at IS NULL
+  `;
+
+  const params = [];
+
+  if (minPrice !== undefined) {
+    query += " AND price >= ?";
+    params.push(minPrice);
+  }
+
+  if (maxPrice !== undefined) {
+    query += " AND price <= ?";
+    params.push(maxPrice);
+  }
+
+  query += ` ORDER BY ${sortColumn} ${sortOrder}, id ASC LIMIT ? OFFSET ?`;
+
+  params.push(limit, offset);
+
+  const [rows] = await pool.query(query, params);
+
+  return rows;
+}
+
+async function countPublishedCourses({ minPrice, maxPrice }) {
+  let query = `
+    SELECT COUNT(*) AS total
+    FROM courses
+    WHERE status = 'PUBLISHED'
+      AND deleted_at IS NULL
+  `;
+
+  const params = [];
+
+  if (minPrice !== undefined) {
+    query += " AND price >= ?";
+    params.push(minPrice);
+  }
+
+  if (maxPrice !== undefined) {
+    query += " AND price <= ?";
+    params.push(maxPrice);
+  }
+
+  const [rows] = await pool.query(query, params);
+
+  return Number(rows[0].total);
+}
+
 async function findCourseById(courseId) {
   const [rows] = await pool.query(
     "SELECT * FROM courses WHERE id = ? AND deleted_at IS NULL",
@@ -63,5 +132,5 @@ async function publishCourse(courseId)
 }
 
 module.exports = {
-  createCourse,findCourseById,updateCourse,softDeleteCourse,publishCourse
+  createCourse,findCourseById,updateCourse,softDeleteCourse,publishCourse,listPublishedCourses,countPublishedCourses
 };

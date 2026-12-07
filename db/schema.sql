@@ -15,7 +15,7 @@ SET @@SESSION.SQL_LOG_BIN= 0;
 -- GTID state at the beginning of the backup
 --
 
-SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ 'a8b3b750-bca0-11f1-927f-89e3d58413d3:1-241';
+SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ 'a8b3b750-bca0-11f1-927f-89e3d58413d3:1-401';
 
 --
 -- Table structure for table `courses`
@@ -212,6 +212,7 @@ CREATE TABLE `videos` (
   `codec` varchar(50) DEFAULT NULL,
   `processed_object_key` varchar(500) DEFAULT NULL,
   `thumbnail_object_key` varchar(500) DEFAULT NULL,
+  `processing_started_at` timestamp NULL DEFAULT NULL,
   PRIMARY KEY (`id`),
   KEY `fk_videos_course` (`course_id`),
   CONSTRAINT `fk_videos_course` FOREIGN KEY (`course_id`) REFERENCES `courses` (`id`)
@@ -274,5 +275,6 @@ INSERT INTO `schema_migrations` (version) VALUES
   ('20261125172823'),
   ('20261125174112'),
   ('20261202040126'),
-  ('20261202175341');
+  ('20261202175341'),
+  ('20261205045644');
 UNLOCK TABLES;
