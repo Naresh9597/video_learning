@@ -2,7 +2,7 @@ const { randomUUID } = require("crypto");
 const videosRepository = require("../repositories/videos.repository");
 const storageService = require("./storage.service");
 const pool = require("../config/database");
-
+const logger = require("../config/logger");
 
 async function createVideo({
   courseId,
@@ -12,8 +12,6 @@ async function createVideo({
 }) {
   const videoId = randomUUID();
 
-  // Never use the user-provided filename
-  // as the storage key.
   const objectKey = `videos/${courseId}/${videoId}`;
 
   await videosRepository.createVideo({
@@ -35,8 +33,6 @@ async function createVideo({
     processingStatus: "PENDING",
   };
 }
-
-
 
 function createError(message, statusCode) {
   const error = new Error(message);
@@ -74,7 +70,6 @@ async function createVideoUploadUrl({ videoId, courseId }) {
   };
 }
 
-
 async function completeVideoUpload({ videoId, courseId }) {
   const video = await videosRepository.findVideoByIdAndCourseId(
     videoId,
@@ -85,7 +80,6 @@ async function completeVideoUpload({ videoId, courseId }) {
     throw createError("Video not found", 404);
   }
 
-  // Idempotency: repeated completion calls succeed
   if (video.upload_status === "UPLOADED") {
     return {
       videoId: video.id,
@@ -101,49 +95,62 @@ async function completeVideoUpload({ videoId, courseId }) {
     throw createError("Uploaded video not found in storage", 404);
   }
 
-console.log(`object:${object.contentType} video:${video.content_type}`)
+  logger.debug(
+    {
+      videoId,
+      actualContentType: object.contentType,
+      expectedContentType: video.content_type,
+      actualContentLength: object.contentLength,
+      expectedFileSize: video.file_size_bytes,
+    },
+    "Verifying uploaded video metadata"
+  );
+
   if (object.contentType !== video.content_type) {
     throw createError("Uploaded content type does not match", 400);
   }
-console.log(object.contentLength);
+
   if (Number(object.contentLength) !== Number(video.file_size_bytes)) {
     throw createError("Uploaded file size does not match", 400);
   }
+
   const connection = await pool.getConnection();
   let transactionStarted = false;
- try {
-  await connection.beginTransaction();
-  transactionStarted = true;
-  await videosRepository.markVideoUploadedAndCreateOutbox({
-    connection,
-    videoId,
-    courseId,
-    eventId: randomUUID(),
-    payload: {
-      videoId: video.id,
-      courseId: video.course_id,
-      objectKey: video.object_key,
-      traceId: randomUUID(),
-    },
-  });
 
-  await connection.commit();
-  transactionStarted = false;
-} catch (error) {
-  if(transactionStarted){
-  await connection.rollback();
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+
+    await videosRepository.markVideoUploadedAndCreateOutbox({
+      connection,
+      videoId,
+      courseId,
+      eventId: randomUUID(),
+      payload: {
+        videoId: video.id,
+        courseId: video.course_id,
+        objectKey: video.object_key,
+        traceId: randomUUID(),
+      },
+    });
+
+    await connection.commit();
+    transactionStarted = false;
+  } catch (error) {
+    if (transactionStarted) {
+      await connection.rollback();
+    }
+
+    throw error;
+  } finally {
+    connection.release();
   }
-  throw error;
-} finally {
-  connection.release();
-}
 
   return {
     videoId: video.id,
     uploadStatus: "UPLOADED",
   };
 }
-
 
 async function createVideoDownloadUrl({ videoId, courseId }) {
   const video = await videosRepository.findVideoByIdAndCourseId(
@@ -170,7 +177,9 @@ async function createVideoDownloadUrl({ videoId, courseId }) {
   };
 }
 
-
 module.exports = {
-  createVideo,completeVideoUpload,createVideoUploadUrl,createVideoDownloadUrl
+  createVideo,
+  completeVideoUpload,
+  createVideoUploadUrl,
+  createVideoDownloadUrl,
 };

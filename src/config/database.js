@@ -1,5 +1,6 @@
 const mysql = require("mysql2/promise");
-console.log("db connected first");
+const logger = require("./logger");
+
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
   port: process.env.DB_PORT,
@@ -10,5 +11,12 @@ const pool = mysql.createPool({
   connectionLimit: 10,
   queueLimit: 0,
 });
-console.log("db connected");
+
+pool.on("connection", (connection) => {
+  logger.debug(
+    { threadId: connection.threadId },
+    "MySQL connection established"
+  );
+});
+
 module.exports = pool;

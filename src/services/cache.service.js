@@ -1,12 +1,12 @@
-
 const redisClient = require("../config/redis");
+const logger = require("../config/logger");
 
 async function get(key) {
   try {
-      // Redis is unavailable: treat it as a cache miss
-  if (!redisClient.isReady) {
-    return null;
-  }
+    if (!redisClient.isReady) {
+      return null;
+    }
+
     const cachedData = await redisClient.get(key);
 
     if (!cachedData) {
@@ -15,58 +15,81 @@ async function get(key) {
 
     return JSON.parse(cachedData);
   } catch (error) {
-    console.error("Redis GET failed:", error.message);
+    logger.error(
+      { err: error, cacheKey: key },
+      "Redis GET failed"
+    );
+
     return null;
   }
 }
 
-async function set(key, value, ttl=300) {
+async function set(key, value, ttl = 300) {
   try {
+    if (!redisClient.isReady) {
+      return null;
+    }
 
-      // Redis is unavailable: treat it as a cache miss
-  if (!redisClient.isReady) {
-    return null;
-  }
     await redisClient.set(key, value, {
       expiration: {
         type: "EX",
         value: ttl,
-      }
+      },
     });
   } catch (error) {
-    console.error("Redis SET failed:", error.message);
+    logger.error(
+      { err: error, cacheKey: key },
+      "Redis SET failed"
+    );
   }
 }
 
 async function del(key) {
   try {
-      // Redis is unavailable: treat it as a cache miss
-  if (!redisClient.isReady) {
-    return null;
-  }
+    if (!redisClient.isReady) {
+      return null;
+    }
+
     await redisClient.del(key);
   } catch (error) {
-    console.error("Redis DELETE failed:", error.message);
+    logger.error(
+      { err: error, cacheKey: key },
+      "Redis DELETE failed"
+    );
   }
 }
 
 async function invalidateCourseListings() {
   try {
-      // Redis is unavailable: treat it as a cache miss
-  if (!redisClient.isReady) {
-    return null;
-  }
+    if (!redisClient.isReady) {
+      return null;
+    }
+
+    let deletedCount = 0;
+
     for await (const key of redisClient.scanIterator({
       MATCH: "courses:published:*",
       COUNT: 100,
     })) {
       await redisClient.del(key);
+      deletedCount++;
     }
 
-    console.log("Course listing cache invalidated");
+    logger.info(
+      { deletedCount },
+      "Course listing cache invalidated"
+    );
   } catch (error) {
-    console.error("Cache invalidation failed:", error.message);
+    logger.error(
+      { err: error },
+      "Cache invalidation failed"
+    );
   }
 }
 
-module.exports = { get, set, del,invalidateCourseListings };
+module.exports = {
+  get,
+  set,
+  del,
+  invalidateCourseListings,
+};

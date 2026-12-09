@@ -2,10 +2,17 @@ const stripeWebhookService = require(
   "../services/stripe-webhook.service"
 );
 
+const logger = require("../config/logger");
+
 async function handleStripeWebhook(req, res) {
   const signature = req.headers["stripe-signature"];
 
   if (!Buffer.isBuffer(req.body)) {
+    logger.warn(
+      { path: req.originalUrl },
+      "Stripe webhook received without raw Buffer body"
+    );
+
     return res.status(400).json({
       success: false,
       message: "Webhook body must be a raw Buffer"
@@ -13,6 +20,11 @@ async function handleStripeWebhook(req, res) {
   }
 
   if (!signature) {
+    logger.warn(
+      { path: req.originalUrl },
+      "Stripe webhook signature header is missing"
+    );
+
     return res.status(400).json({
       success: false,
       message: "Missing Stripe-Signature header"
@@ -27,7 +39,10 @@ async function handleStripeWebhook(req, res) {
       signature
     });
   } catch (error) {
-    console.error("Stripe signature verification failed:", error.message);
+    logger.warn(
+      { err: error },
+      "Stripe signature verification failed"
+    );
 
     return res.status(400).json({
       success: false,
@@ -41,12 +56,15 @@ async function handleStripeWebhook(req, res) {
     const result =
       await stripeWebhookService.processStripeEvent(event);
 
-    console.log("Stripe webhook processing result:", {
-      eventId: event.id,
-      eventType: event.type,
-      status: result.status,
-      message: result.message
-    });
+    logger.info(
+      {
+        eventId: event.id,
+        eventType: event.type,
+        status: result.status,
+        message: result.message
+      },
+      "Stripe webhook processing completed"
+    );
 
     return res.status(200).json({
       success: result.status === "PROCESSED",
@@ -54,7 +72,14 @@ async function handleStripeWebhook(req, res) {
     });
 
   } catch (error) {
-    console.error("Stripe webhook processing failed:", error);
+    logger.error(
+      {
+        err: error,
+        eventId: event.id,
+        eventType: event.type
+      },
+      "Stripe webhook processing failed"
+    );
 
     return res.status(500).json({
       success: false,

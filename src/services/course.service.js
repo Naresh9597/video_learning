@@ -1,6 +1,7 @@
 const { randomUUID } = require("crypto");
 const courseRepository = require("../repositories/course.repository");
 const cacheService = require("./cache.service");
+const logger = require("../config/logger");
 
 async function createCourse({ instructorId, title, description, price }) {
   const courseId = randomUUID();
@@ -17,7 +18,6 @@ async function createCourse({ instructorId, title, description, price }) {
 
   return course;
 }
-
 
 async function listPublishedCourses({
   page,
@@ -36,17 +36,22 @@ async function listPublishedCourses({
     order,
   })}`;
 
-  // 1. Check Redis first
   const cachedResult = await cacheService.get(cacheKey);
 
   if (cachedResult !== null) {
-    console.log("Course listing: CACHE HIT");
+    logger.debug(
+      { cacheKey },
+      "Course listing cache hit"
+    );
+
     return cachedResult;
   }
 
-  console.log("Course listing: CACHE MISS");
+  logger.debug(
+    { cacheKey },
+    "Course listing cache miss"
+  );
 
-  // 2. Fetch from MySQL
   const offset = (page - 1) * limit;
   const filters = { minPrice, maxPrice };
 
@@ -75,12 +80,10 @@ async function listPublishedCourses({
     },
   };
 
-  // 3. Store result in Redis for 5 minutes
   await cacheService.set(cacheKey, JSON.stringify(result));
 
   return result;
 }
-
 
 async function getCourseById({ courseId, user }) {
   const course = await courseRepository.findCourseById(courseId);
@@ -102,16 +105,7 @@ async function getCourseById({ courseId, user }) {
   return course;
 }
 
-
 async function updateCourse(courseId, data) {
-//   const course = await courseRepository.findCourseById(courseId);
-
-//   if (!course) {
-//     const error = new Error("Course not found");
-//     error.statusCode = 404;
-//     throw error;
-//   }
-
   const course = await courseRepository.updateCourse(courseId, data);
 
   if (course) {
@@ -129,10 +123,11 @@ async function deleteCourse(courseId) {
     error.statusCode = 404;
     throw error;
   }
+
   await cacheService.invalidateCourseListings();
+
   return { message: "Course deleted successfully" };
 }
-
 
 async function publishCourse(courseId) {
   const published = await courseRepository.publishCourse(courseId);
@@ -142,11 +137,17 @@ async function publishCourse(courseId) {
     error.statusCode = 404;
     throw error;
   }
+
   await cacheService.invalidateCourseListings();
 
   return { message: "Course published successfully" };
 }
 
 module.exports = {
-  createCourse,getCourseById,updateCourse,deleteCourse,publishCourse,listPublishedCourses
+  createCourse,
+  getCourseById,
+  updateCourse,
+  deleteCourse,
+  publishCourse,
+  listPublishedCourses,
 };
