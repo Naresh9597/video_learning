@@ -2,6 +2,9 @@
 const dotenv = require("dotenv");
 dotenv.config();
 
+const http = require("http");
+const { initializeSocket } = require("./config/socket");
+
 const app = require("./app");
 const pool = require("./config/database");
 const redisClient = require("./config/redis");
@@ -19,6 +22,14 @@ async function startServer() {
     server = app.listen(port, () => {
       console.log(`Server is running successfully on ${port}`);
     });
+
+//     server = http.createServer(app);
+
+// initializeSocket(server);
+
+// server.listen(port, () => {
+//   console.log(`Server is running successfully on ${port}`);
+// });
   } catch (error) {
     console.error("Application startup failed:", error);
 

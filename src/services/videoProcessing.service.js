@@ -1,12 +1,13 @@
 
+
 const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
 
 const {
-  beginVideoProcessing, //idempotency check
+  beginVideoProcessing,
   markVideoReady,
-  markVideoFailed
+  markVideoFailed,
 } = require('../repositories/videoProcessing.repository');
 
 const storageService = require('./storage.service');
@@ -15,10 +16,13 @@ const { validateVideo } = require('./videoValidation.service');
 const { transcodeVideo } = require('./videoTranscoding.service');
 const { generateThumbnail } = require('./videoThumbnail.service');
 
+const logger = require('../config/logger');
+
 const CONSUMER_NAME = 'video-worker-group';
 
 async function processVideoUploadedEvent(eventId, event) {
   const uploadedObjects = [];
+
   const result = await beginVideoProcessing({
     eventId,
     consumerName: CONSUMER_NAME,
@@ -26,9 +30,15 @@ async function processVideoUploadedEvent(eventId, event) {
   });
 
   if (!result.shouldProcess) {
-    console.log(
-      `Skipping video ${event.videoId}: ${result.reason}`
+    logger.info(
+      {
+        eventId,
+        videoId: event.videoId,
+        reason: result.reason,
+      },
+      'Skipping video processing'
     );
+
     return;
   }
 
@@ -41,7 +51,6 @@ async function processVideoUploadedEvent(eventId, event) {
   const thumbnailPath = path.join(workDir, 'thumbnail.jpg');
 
   try {
-    // Keep the existing failure simulation for retry testing.
     const testFailureMode =
       process.env.VIDEO_WORKER_TEST_FAILURE;
 
@@ -58,29 +67,39 @@ async function processVideoUploadedEvent(eventId, event) {
       throw new Error('Missing original video objectKey');
     }
 
-    console.log(`Downloading video: ${event.videoId}`);
+    logger.info(
+      { eventId, videoId: event.videoId },
+      'Downloading original video'
+    );
 
     await storageService.downloadVideoFromS3({
       objectKey: event.objectKey,
       destinationPath: inputPath,
     });
 
-    console.log(`Extracting metadata: ${event.videoId}`);
+    logger.info(
+      { eventId, videoId: event.videoId },
+      'Extracting video metadata'
+    );
 
     const rawMetadata = await extractMetadata(inputPath);
     const metadata = validateVideo(rawMetadata);
-    //console.log('RAW METADATA:', rawMetadata);
-    //console.log('VALIDATED METADATA:', metadata);
 
     if (!metadata.valid) {
       throw new Error('Video validation failed');
     }
 
-    console.log(`Transcoding video: ${event.videoId}`);
+    logger.info(
+      { eventId, videoId: event.videoId },
+      'Transcoding video'
+    );
 
     await transcodeVideo(inputPath, outputPath);
 
-    console.log(`Generating thumbnail: ${event.videoId}`);
+    logger.info(
+      { eventId, videoId: event.videoId },
+      'Generating video thumbnail'
+    );
 
     await generateThumbnail(outputPath, thumbnailPath);
 
@@ -90,13 +109,17 @@ async function processVideoUploadedEvent(eventId, event) {
     const thumbnailObjectKey =
       `processed/thumbnail/${event.videoId}`;
 
-    console.log(`Uploading processed files: ${event.videoId}`);
+    logger.info(
+      { eventId, videoId: event.videoId },
+      'Uploading processed video and thumbnail'
+    );
 
     await storageService.uploadFileToS3({
       filePath: outputPath,
       objectKey: processedObjectKey,
       contentType: 'video/mp4',
     });
+
     uploadedObjects.push(processedObjectKey);
 
     await storageService.uploadFileToS3({
@@ -104,7 +127,9 @@ async function processVideoUploadedEvent(eventId, event) {
       objectKey: thumbnailObjectKey,
       contentType: 'image/jpeg',
     });
+
     uploadedObjects.push(thumbnailObjectKey);
+
     await markVideoReady({
       eventId,
       consumerName: CONSUMER_NAME,
@@ -114,37 +139,58 @@ async function processVideoUploadedEvent(eventId, event) {
       thumbnailObjectKey,
     });
 
-    console.log(`Video is READY: ${event.videoId}`);
+    logger.info(
+      {
+        eventId,
+        videoId: event.videoId,
+      },
+      'Video processing completed successfully'
+    );
   } catch (error) {
-  console.error(
-    `Video processing failed: ${event.videoId}`,
-    error.message
-  );
+    logger.error(
+      {
+        err: error,
+        eventId,
+        videoId: event.videoId,
+      },
+      'Video processing failed'
+    );
 
-  // Clean up objects uploaded during this attempt.
-  for (const objectKey of uploadedObjects) {
-    try {
-      await storageService.deleteObjectFromS3({
-        objectKey,
-      });
+    for (const objectKey of uploadedObjects) {
+      try {
+        await storageService.deleteObjectFromS3({
+          objectKey,
+        });
 
-      console.log(`Deleted S3 object: ${objectKey}`);
-    } catch (cleanupError) {
-      console.error(
-        `S3 cleanup failed: ${objectKey}`,
-        cleanupError.message
-      );
+        logger.info(
+          {
+            eventId,
+            videoId: event.videoId,
+            objectKey,
+          },
+          'Cleaned up uploaded S3 object'
+        );
+      } catch (cleanupError) {
+        logger.error(
+          {
+            err: cleanupError,
+            eventId,
+            videoId: event.videoId,
+            objectKey,
+          },
+          'S3 object cleanup failed'
+        );
+      }
     }
-  }
 
-  await markVideoFailed({
-    eventId,
-    consumerName: CONSUMER_NAME,
-    videoId: event.videoId,
-  });
+    await markVideoFailed({
+      eventId,
+      consumerName: CONSUMER_NAME,
+      videoId: event.videoId,
+    });
 
-  throw error;
-} finally {
+    throw error;
+  } finally {
     await fs.rm(workDir, {
       recursive: true,
       force: true,

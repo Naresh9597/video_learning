@@ -1,4 +1,5 @@
 
+
 require('dotenv').config();
 
 const {
@@ -6,6 +7,7 @@ const {
 } = require('../services/videoProcessing.service');
 
 const { kafka, producer } = require('../config/kafka');
+const logger = require('../config/logger');
 
 const consumer = kafka.consumer({
   groupId: 'video-worker-group',
@@ -13,7 +15,6 @@ const consumer = kafka.consumer({
 
 const ORIGINAL_TOPIC = 'video-uploaded';
 const DLQ_TOPIC = 'video-uploaded.dlq';
-
 
 const RETRY_DELAY_SCALE = Number(
   process.env.RETRY_DELAY_SCALE || 1
@@ -33,7 +34,6 @@ const RETRY_TOPICS = {
     nextTopic: null,
   },
 };
-
 
 const NEXT_RETRY_TOPIC = {
   [ORIGINAL_TOPIC]: 'video-uploaded.retry-5s',
@@ -81,9 +81,15 @@ async function publishToDlq({
     ],
   });
 
-  console.error(
-    `Message sent to DLQ from ${sourceTopic}:`,
-    error.message
+  logger.error(
+    {
+      eventId,
+      videoId: event?.videoId,
+      sourceTopic,
+      dlqTopic: DLQ_TOPIC,
+      err: error,
+    },
+    'Message sent to dead-letter queue'
   );
 }
 
@@ -95,7 +101,6 @@ async function publishRetry({
 }) {
   const retryTopic = NEXT_RETRY_TOPIC[sourceTopic];
 
-  // No retry topic remains. Send the event to the DLQ.
   if (!retryTopic) {
     await publishToDlq({
       eventId,
@@ -132,8 +137,16 @@ async function publishRetry({
     ],
   });
 
-  console.log(
-    `Retry scheduled: ${eventId} -> ${retryTopic}`
+  logger.warn(
+    {
+      eventId,
+      videoId: event.videoId,
+      sourceTopic,
+      retryTopic,
+      retryCount: retryEvent.retryCount,
+      err: error,
+    },
+    'Video processing retry scheduled'
   );
 }
 
@@ -145,7 +158,6 @@ async function handleMessage({ topic, message }) {
 
   let event;
 
-  // Invalid JSON cannot be processed. Send it to DLQ.
   try {
     event = JSON.parse(rawValue);
   } catch (error) {
@@ -159,7 +171,6 @@ async function handleMessage({ topic, message }) {
     return;
   }
 
-  // A missing eventId is also a non-retryable message.
   if (!eventId) {
     await publishToDlq({
       event,
@@ -171,12 +182,17 @@ async function handleMessage({ topic, message }) {
     return;
   }
 
-  // Retry topics wait before processing.
   const retryConfig = RETRY_TOPICS[topic];
 
   if (retryConfig) {
-    console.log(
-      `Waiting ${retryConfig.delayMs / 1000}s before retry: ${eventId}`
+    logger.info(
+      {
+        eventId,
+        videoId: event.videoId,
+        topic,
+        delayMs: retryConfig.delayMs,
+      },
+      'Waiting before retry processing'
     );
 
     await sleep(retryConfig.delayMs);
@@ -185,14 +201,17 @@ async function handleMessage({ topic, message }) {
   try {
     await processVideoUploadedEvent(eventId, event);
   } catch (error) {
-    console.error(
-      `Processing failed for event ${eventId}:`,
-      error.message
+    logger.error(
+      {
+        eventId,
+        videoId: event.videoId,
+        topic,
+        retryCount: Number(event.retryCount) || 0,
+        err: error,
+      },
+      'Video event processing failed'
     );
 
-    // Publish retry or DLQ before this handler completes.
-    // If publishing fails, throw so Kafka can redeliver
-    // the original message.
     await publishRetry({
       eventId,
       event,
@@ -218,8 +237,13 @@ async function startVideoWorker() {
     });
   }
 
-  console.log('Video Worker connected to Kafka');
-  console.log('Subscribed topics:', topics);
+  logger.info(
+    {
+      groupId: 'video-worker-group',
+      topics,
+    },
+    'Video worker connected and subscribed to Kafka'
+  );
 
   await consumer.run({
     eachMessage: async ({ topic, message }) => {
@@ -228,36 +252,43 @@ async function startVideoWorker() {
   });
 }
 
-
 let isShuttingDown = false;
 
 async function shutdown(signal) {
   if (isShuttingDown) {
-    console.log('Shutdown already in progress...');
+    logger.warn('Video worker shutdown already in progress');
     return;
   }
 
   isShuttingDown = true;
 
-  console.log(`Received ${signal}. Shutting down Video Worker...`);
+  logger.info(
+    { signal },
+    'Video worker graceful shutdown started'
+  );
 
   try {
-    // Stop fetching new messages and wait for active handlers.
     await consumer.stop();
 
-    console.log('Kafka consumer stopped');
+    logger.info('Kafka consumer stopped');
 
     await consumer.disconnect();
-    console.log('Kafka consumer disconnected');
+
+    logger.info('Kafka consumer disconnected');
 
     await producer.disconnect();
-    console.log('Kafka producer disconnected');
 
-    console.log('Video Worker stopped successfully');
+    logger.info('Kafka producer disconnected');
+
+    logger.info('Video worker stopped successfully');
 
     process.exitCode = 0;
   } catch (error) {
-    console.error('Graceful shutdown failed:', error);
+    logger.error(
+      { err: error, signal },
+      'Video worker graceful shutdown failed'
+    );
+
     process.exitCode = 1;
   }
 }
@@ -265,11 +296,11 @@ async function shutdown(signal) {
 process.once('SIGINT', () => shutdown('SIGINT'));
 process.once('SIGTERM', () => shutdown('SIGTERM'));
 
-
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
-
 startVideoWorker().catch((error) => {
-  console.error('Video Worker failed:', error);
+  logger.fatal(
+    { err: error },
+    'Video worker startup failed'
+  );
+
   process.exit(1);
 });
