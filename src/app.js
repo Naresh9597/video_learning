@@ -1,12 +1,24 @@
+
 const express = require("express");
+const cookieParser = require("cookie-parser");
+
 const healthRoutes = require("./routes/health.routes");
-const authRoutes= require("./routes/auth.routes");
+const authRoutes = require("./routes/auth.routes");
 const courseRoutes = require("./routes/course.routes");
 const orderRoutes = require("./routes/order.routes");
-const errorHandler = require("./middlewares/error.middleware");
-const cookieParser = require("cookie-parser");
 const stripeWebhookRoutes = require("./routes/stripe-webhook.routes");
+
+const errorHandler = require("./middlewares/error.middleware");
+
+const {
+  register,
+  httpMetricsMiddleware,
+} = require("./config/metrics");
+
 const app = express();
+
+// Collect HTTP metrics for incoming requests.
+app.use(httpMetricsMiddleware);
 
 // Stripe webhook must receive the original raw request body.
 app.use(
@@ -23,6 +35,16 @@ app.use("/api/v1/health", healthRoutes);
 app.use("/api/v1/auth", authRoutes);
 app.use("/api/v1/courses", courseRoutes);
 app.use("/api/v1/orders", orderRoutes);
+
+// Prometheus metrics endpoint
+app.get("/metrics", async (req, res, next) => {
+  try {
+    res.set("Content-Type", register.contentType);
+    res.end(await register.metrics());
+  } catch (error) {
+    next(error);
+  }
+});
 
 // 404 handler
 app.use("/{*splat}", (req, res, next) => {
