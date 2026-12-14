@@ -10,10 +10,7 @@ const stripeWebhookRoutes = require("./routes/stripe-webhook.routes");
 
 const errorHandler = require("./middlewares/error.middleware");
 
-const {
-  register,
-  httpMetricsMiddleware,
-} = require("./config/metrics");
+const { register,httpMetricsMiddleware } = require("./config/metrics");
 
 const app = express();
 

@@ -33,24 +33,27 @@ const httpRequestsInProgress = new client.Gauge({
   registers: [register],
 });
 
+
 function httpMetricsMiddleware(req, res, next) {
-  // Do not count Prometheus scrapes as normal API requests.
+  // Exclude Prometheus scrapes from normal API metrics.
   if (req.path === "/metrics") {
     return next();
   }
 
   const method = req.method;
+  const startTime = process.hrtime.bigint();
+
+  let completed = false;
 
   httpRequestsInProgress.inc({ method });
 
-  const startTime = process.hrtime.bigint();
+  function finishRequest() {
+    if (completed) return;
+    completed = true;
 
-  res.once("finish", () => {
     const duration =
       Number(process.hrtime.bigint() - startTime) / 1e9;
 
-    // Use the matched route template instead of the raw URL.
-    // This prevents IDs and arbitrary URLs creating too many labels.
     const route = req.route
       ? `${req.baseUrl}${req.route.path}`
       : "unmatched";
@@ -63,11 +66,22 @@ function httpMetricsMiddleware(req, res, next) {
 
     httpRequestsTotal.inc(labels);
     httpRequestDuration.observe(labels, duration);
+
     httpRequestsInProgress.dec({ method });
+  }
+
+  res.once("finish", finishRequest);
+
+  res.once("close", () => {
+    if (!completed) {
+      completed = true;
+      httpRequestsInProgress.dec({ method });
+    }
   });
 
   next();
 }
+
 
 module.exports = {
   register,
