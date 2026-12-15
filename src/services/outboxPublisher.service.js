@@ -18,17 +18,30 @@ async function publishPendingEvents() {
     return;
   }
 
-  const messages = events.map((event) => ({
+const messages = events.map((event) => {
+  const payload =
+    typeof event.payload === 'string'
+      ? JSON.parse(event.payload)
+      : event.payload;
+
+  const headers = {
+    eventId: String(event.id),
+    eventType: event.event_type,
+  };
+
+  if (payload?.traceId) {
+    headers.traceId = String(payload.traceId);
+  }
+
+  return {
     key: event.aggregate_id,
     value:
       typeof event.payload === 'string'
         ? event.payload
         : JSON.stringify(event.payload),
-    headers: {
-      eventId: event.id,
-      eventType: event.event_type,
-    },
-  }));
+    headers,
+  };
+});
 
   await producer.send({
     topic: 'video-uploaded',
