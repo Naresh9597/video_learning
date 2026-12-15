@@ -39,7 +39,7 @@ async function processVideoUploadedEvent(eventId, event) {
       'Skipping video processing'
     );
 
-    return;
+    return { status: "skipped" };
   }
 
   const workDir = await fs.mkdtemp(
@@ -146,6 +146,7 @@ async function processVideoUploadedEvent(eventId, event) {
       },
       'Video processing completed successfully'
     );
+    return { status: "success" };
   } catch (error) {
     logger.error(
       {

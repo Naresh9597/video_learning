@@ -2,6 +2,17 @@
 
 require('dotenv').config();
 
+const http = require('http');
+
+const {
+  register,
+  videoJobsTotal,
+  videoProcessingAttemptsFailed,
+  videoRetriesTotal,
+  videoDlqMessagesTotal,
+  videoJobDuration,
+} = require('../config/workerMetrics');
+
 const {
   processVideoUploadedEvent,
 } = require('../services/videoProcessing.service');
@@ -9,6 +20,7 @@ const {
 const { kafka, producer } = require('../config/kafka');
 const logger = require('../config/logger');
 
+let metricsServer;
 const consumer = kafka.consumer({
   groupId: 'video-worker-group',
 });
@@ -17,7 +29,7 @@ const ORIGINAL_TOPIC = 'video-uploaded';
 const DLQ_TOPIC = 'video-uploaded.dlq';
 
 const RETRY_DELAY_SCALE = Number(
-  process.env.RETRY_DELAY_SCALE || 1
+  process.env.RETRY_DELAY_SCALE || 0.1
 );
 
 const RETRY_TOPICS = {
@@ -44,6 +56,18 @@ const NEXT_RETRY_TOPIC = {
 
 const sleep = (ms) =>
   new Promise((resolve) => setTimeout(resolve, ms));
+
+async function sleepWithHeartbeat(ms, heartbeat) {
+  const endTime = Date.now() + ms;
+
+  while (Date.now() < endTime) {
+    const remaining = endTime - Date.now();
+
+    await sleep(Math.min(5000, remaining));
+
+    await heartbeat();
+  }
+}
 
 async function publishToDlq({
   eventId,
@@ -80,6 +104,9 @@ async function publishToDlq({
       },
     ],
   });
+  videoDlqMessagesTotal.inc({
+  source_topic: sourceTopic,
+});
 
   logger.error(
     {
@@ -136,6 +163,10 @@ async function publishRetry({
       },
     ],
   });
+  videoRetriesTotal.inc({
+  source_topic: sourceTopic,
+  retry_topic: retryTopic,
+});
 
   logger.warn(
     {
@@ -150,7 +181,7 @@ async function publishRetry({
   );
 }
 
-async function handleMessage({ topic, message }) {
+async function handleMessage({ topic, message, heartbeat }) {
   const rawValue = message.value?.toString();
 
   const eventId =
@@ -195,33 +226,109 @@ async function handleMessage({ topic, message }) {
       'Waiting before retry processing'
     );
 
-    await sleep(retryConfig.delayMs);
+    // await sleep(retryConfig.delayMs);
+    await sleepWithHeartbeat(
+    retryConfig.delayMs,
+      heartbeat
+);
   }
 
-  try {
-    await processVideoUploadedEvent(eventId, event);
-  } catch (error) {
-    logger.error(
-      {
+      const startTime = process.hrtime.bigint();
+
+    try {
+      const result = await processVideoUploadedEvent(
         eventId,
-        videoId: event.videoId,
-        topic,
-        retryCount: Number(event.retryCount) || 0,
-        err: error,
-      },
-      'Video event processing failed'
-    );
+        event
+      );
 
-    await publishRetry({
-      eventId,
-      event,
-      sourceTopic: topic,
-      error,
+      const status = result?.status || 'success';
+
+      videoJobsTotal.inc({
+        result: status,
+      });
+
+      videoJobDuration.observe(
+        {
+          source_topic: topic,
+          result: status,
+        },
+        Number(process.hrtime.bigint() - startTime) / 1e9
+      );
+
+    } catch (error) {
+      videoProcessingAttemptsFailed.inc({
+        source_topic: topic,
+      });
+
+      videoJobDuration.observe(
+        {
+          source_topic: topic,
+          result: 'failed',
+        },
+        Number(process.hrtime.bigint() - startTime) / 1e9
+      );
+
+      logger.error(
+        {
+          eventId,
+          videoId: event.videoId,
+          topic,
+          retryCount: Number(event.retryCount) || 0,
+          err: error,
+        },
+        'Video event processing failed'
+      );
+
+      await publishRetry({
+        eventId,
+        event,
+        sourceTopic: topic,
+        error,
+      });
+    }
+}
+
+async function startMetricsServer() {
+  const port = Number(
+    process.env.WORKER_METRICS_PORT || 9101
+  );
+
+  metricsServer = http.createServer(async (req, res) => {
+    if (req.method !== 'GET' || req.url !== '/metrics') {
+      res.writeHead(404);
+      return res.end('Not found');
+    }
+
+    try {
+      res.setHeader('Content-Type', register.contentType);
+      res.end(await register.metrics());
+    } catch (error) {
+      logger.error(
+        { err: error },
+        'Failed to expose worker metrics'
+      );
+
+      res.writeHead(500);
+      res.end('Failed to collect metrics');
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    metricsServer.once('error', reject);
+
+    metricsServer.listen(port, () => {
+      metricsServer.removeListener('error', reject);
+      logger.info(
+        { port },
+        'Worker metrics server started'
+      );
+      resolve();
     });
-  }
+  });
 }
 
 async function startVideoWorker() {
+  await startMetricsServer();
   await producer.connect();
   await consumer.connect();
 
@@ -246,8 +353,8 @@ async function startVideoWorker() {
   );
 
   await consumer.run({
-    eachMessage: async ({ topic, message }) => {
-      await handleMessage({ topic, message });
+    eachMessage: async ({ topic, message, heartbeat }) => {
+      await handleMessage({ topic, message, heartbeat });
     },
   });
 }
@@ -271,6 +378,17 @@ async function shutdown(signal) {
     await consumer.stop();
 
     logger.info('Kafka consumer stopped');
+
+    if (metricsServer?.listening) {
+  await new Promise((resolve, reject) => {
+    metricsServer.close((error) => {
+      if (error) reject(error);
+      else resolve();
+    });
+  });
+
+  logger.info('Worker metrics server closed');
+}
 
     await consumer.disconnect();
 
